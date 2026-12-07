@@ -63,10 +63,10 @@ for i = 1:height(sources)
 end
 
 % Impostazioni estetiche del grafico
-xlabel('Asse X [m]');
-ylabel('Asse Y [m]');
-zlabel('Asse Z [m]');
-title('Mappa 3D con Posizioni Selezionate Evidenziate');
+xlabel('X axis [m]');
+ylabel('Y axis [m]');
+zlabel('Z axis [m]');
+title('3D map with selected positions highlighted');
 legend('Location', 'best');
 view(3); % Imposta la vista 3D
 axis equal; % Proporzioni reali
