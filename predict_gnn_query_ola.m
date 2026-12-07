@@ -1,4 +1,4 @@
-function [rec_query_hat] = predict_spatial_query_ola(rec_known, mic_pos_known, q_pos, params, CFG, chunk_dur_sec, debug, method)
+function [rec_query_hat] = predict_gnn_query_ola(rec_known, mic_pos_known, q_pos, params, CFG, chunk_dur_sec, debug, method)
     % PREDICT_SPATIAL_QUERY_OLA: Ricostruisce il campo sonoro FOA nella posizione 'q_pos'
     % tramite Overlap-Add (OLA). Supporta sia pesi dinamici (GNN) che statici (Delaunay).
     % 
@@ -23,13 +23,13 @@ function [rec_query_hat] = predict_spatial_query_ola(rec_known, mic_pos_known, q
 
     %   PRE-CALCOLO DELAUNAY (Se richiesto)  
     if strcmpi(method, 'Delaunay')
-        fprintf('\nMetodo: DELAUNAY. Calcolo pesi baricentrici statici...\n');
+        fprintf('\nMethod: DELAUNAY. Computing static barycentric weights...\n');
         [w_del, idx_loc] = dirac_local_weights_delaunay(mic_pos_known, q_pos, CFG.DIRAC_DELAUNAY_FALLBACK);
         % Creiamo un vettore denso 1xM con i pesi Delaunay sui microfoni corretti
         w_dense = zeros(1, M, 'single');
         w_dense(idx_loc) = w_del;
     else
-        fprintf('\nMetodo: GNN. Inferenza dinamica spazio-spettrale attivata...\n');
+        fprintf('\nMethod: GNN. Dynamic spatial-spectral inference enabled...\n');
     end
 
     %   0. GLOBAL NORMALIZATION (PRE-SCALING)  
@@ -57,7 +57,7 @@ function [rec_query_hat] = predict_spatial_query_ola(rec_known, mic_pos_known, q
     start_idx = 1;
     chunk_idx = 1;
 
-    fprintf('Inizio ricostruzione OLA (Chunk: %.1fs, Overlap: %.1fs)...\n', chunk_dur_sec, overlap_samples/fs);
+    fprintf('Starting OLA reconstruction (Chunk: %.1fs, Overlap: %.1fs)...\n', chunk_dur_sec, overlap_samples/fs);
 
     % Setup finestra di Debug
     if debug
@@ -117,7 +117,7 @@ function [rec_query_hat] = predict_spatial_query_ola(rec_known, mic_pos_known, q
         if debug && isvalid(fig_debug)
             figure(fig_debug); clf;
             t_layout = tiledlayout(1, M, 'Padding', 'compact', 'TileSpacing', 'compact');
-            title(t_layout, sprintf('%s - Elaborazione Chunk OLA N.%d (%.2f sec -> %.2f sec)', ...
+            title(t_layout, sprintf('%s - Processing OLA chunk %d (%.2f sec -> %.2f sec)', ...
                 upper(method), chunk_idx, (start_idx-1)/fs, (end_idx-1)/fs), 'FontSize', 14, 'FontWeight', 'bold');
             
             for m = 1:M
@@ -127,8 +127,8 @@ function [rec_query_hat] = predict_spatial_query_ola(rec_known, mic_pos_known, q
                 axis(ax_m, 'xy'); colormap(ax_m, parula); colorbar(ax_m);
                 caxis(ax_m, [0, 1]); 
                 
-                title(ax_m, sprintf('Pesi Mic Noto %d', m));
-                xlabel(ax_m, 'Tempo Locale [s]');
+                title(ax_m, sprintf('Known microphone %d weights', m));
+                xlabel(ax_m, 'Local time [s]');
                 if m == 1, ylabel(ax_m, 'Freq [Hz]'); end
             end
             drawnow limitrate; 
@@ -172,12 +172,12 @@ function [rec_query_hat] = predict_spatial_query_ola(rec_known, mic_pos_known, q
         min_w = min(steady_state_win);
         max_w = max(steady_state_win);
         
-        fprintf('   -> [OLA Check] Somma finestre | Min: %.3f | Max: %.3f\n', min_w, max_w);
+        fprintf('   -> [OLA Check] Window sum | Min: %.3f | Max: %.3f\n', min_w, max_w);
         
         if abs(min_w - 1.0) > 1e-2 || abs(max_w - 1.0) > 1e-2
-            fprintf('   -> [AVVISO] La somma NON è 1. L''overlap non rispetta COLA perfetto.\n');
+            fprintf('   -> [WARNING] The window sum is not 1. The overlap does not satisfy the COLA condition.\n');
         else
-            fprintf('   -> [PERFETTO] Condizione COLA rigorosamente rispettata (Somma = 1)!\n');
+            fprintf('   -> [OK] COLA condition satisfied (window sum = 1).\n');
         end
     end
 
@@ -189,7 +189,7 @@ function [rec_query_hat] = predict_spatial_query_ola(rec_known, mic_pos_known, q
     %   DENORMALIZZAZIONE (POST-SCALING)  
     rec_query_hat = rec_query_hat * global_max;
     
-    fprintf('Ricostruzione OLA completata! (%d grafi elaborati)\n', chunk_idx - 1);
+    fprintf('OLA reconstruction complete! (%d graphs processed)\n', chunk_idx - 1);
 end
 
 function X_out = dirac_render_from_local_params(E_target, u, psi, X_proto, diffuseMode, shNorm)
@@ -260,17 +260,6 @@ function X_out = dirac_render_from_local_params(E_target, u, psi, X_proto, diffu
     X_out = reshape(x_syn, F, T, Cuse);
 end
 
-function [X, fvec, tvec] = stft_mics_fast(x, fs, winLen, hop, nfft)
-    if ndims(x) == 2, x = reshape(x, size(x,1), size(x,2), 1); end
-    [Ns,C,M] = size(x);
-    win = hann(winLen, 'periodic');
-    nFrames = 1 + floor((Ns - winLen) / hop);
-    F = nfft/2 + 1;
-    X = complex(zeros(F, nFrames, C, M, 'single'));
-    for m = 1:M, for c = 1:C, for n = 1:nFrames, spec = fft(single(x((1:winLen)+(n-1)*hop,c,m)) .* single(win), nfft); X(:,n,c,m) = spec(1:F); end, end, end
-    fvec = (0:F-1)' * fs / nfft; tvec = ((0:nFrames-1) * hop + winLen/2) / fs;
-end
-
 function [a00, E_map, I_map, eta_map, u_map, rhoI_map, psi_map] = extract_dirac_states_foa(X, alpha, shNorm)
     [F, N, C, M] = size(X); a00 = squeeze(X(:,:,1,:));
     P_W = real(X(:,:,1,:) .* conj(X(:,:,1,:))); P_Y = real(X(:,:,2,:) .* conj(X(:,:,2,:)));
@@ -323,18 +312,17 @@ end
 
 function x = istft_multi(X, winLen, hop, nfft)
     [~, T, C, M] = size(X);
-    win = hann(winLen, 'periodic');
+    win = single(hann(winLen, 'periodic'));
     Ns = (T-1)*hop + winLen;
     x = zeros(Ns, C, M, 'single');
     wsum = zeros(Ns, 1, 'single');
-    for m = 1:M
-        for t = 1:T
-            for c = 1:C
-                half = squeeze(X(:,t,c,m)); frame = real(ifft([half; conj(half(end-1:-1:2))], nfft));
-                x((1:winLen)+(t-1)*hop, c, m) = x((1:winLen)+(t-1)*hop, c, m) + single(frame(1:winLen) .* win);
-            end
-            if m == 1, wsum((1:winLen)+(t-1)*hop) = wsum((1:winLen)+(t-1)*hop) + single(win.^2); end
-        end
+    % Transform all channels together; retain the frame loop for overlap-add.
+    frames = real(ifft(cat(1, X, conj(X(end-1:-1:2,:,:,:))), nfft, 1));
+    frames = frames(1:winLen,:,:,:) .* reshape(win, [], 1, 1, 1);
+    for t = 1:T
+        idx = (1:winLen) + (t-1)*hop;
+        x(idx,:,:) = x(idx,:,:) + reshape(frames(:,t,:,:), winLen, C, M);
+        wsum(idx) = wsum(idx) + win.^2;
     end
     wsum(wsum < max(wsum)*0.01) = max(wsum); x = x ./ wsum;
 end
@@ -372,17 +360,23 @@ function [w, debug] = forward_weight_gnn(params, nodeFeat, u_known, mic_pos, q_p
     for l = 1:L
         hi = repmat(reshape(h, B, Ntot, 1, size(h,3)), 1, 1, Ntot, 1); hj = repmat(reshape(h, B, 1, Ntot, size(h,3)), 1, Ntot, 1, 1);
         msg = leaky_relu(mlp_apply(reshape(cat(4, hi, hj, edgeFeat), [], size(hi,4)*2 + size(edgeFeat,4)), params.msg{l}, 'linear'), CFG.GNN_MSG_NEG_SLOPE);
-        msg = reshape(msg, B, Ntot, Ntot, []) .* pairMask; agg = squeeze(sum(msg, 3)); if size(agg,3)==1, agg = permute(agg,[3,1,2]); end
+        msg = reshape(msg, B, Ntot, Ntot, []) .* pairMask; agg = reshape(sum(msg, 3), B, Ntot, []);
         h = leaky_relu(mlp_apply(reshape(cat(3, h, agg), [], size(h,3) + size(agg,3)), params.upd{l}, 'linear'), CFG.GNN_MSG_NEG_SLOPE);
         h = reshape(h, B, Ntot, []) .* reshape(nodeValid, B, Ntot, 1);
     end
-    edgeKnownToQ = squeeze(edgeFeat(:,1:M,end,:)); if size(edgeKnownToQ,3)==1, edgeKnownToQ = permute(edgeKnownToQ,[3,1,2]); end
+    edgeKnownToQ = reshape(edgeFeat(:,1:M,end,:), B, M, []);
     logits = mlp_apply(reshape(cat(3, h(:,1:M,:), repmat(reshape(h(:,end,:), B, 1, size(h,3)), 1, M, 1), edgeKnownToQ), [], size(h,3)*2 + size(edgeKnownToQ,3)), params.out, 'linear');
     w = (log1p(exp(-abs(reshape(logits, B, M)))) + max(reshape(logits, B, M), 0)) .* knownValid; debug.meanAggNorm = 0;
 end
 
 function y = mlp_apply(x, mlp, finalAct)
-    y = max(x * mlp.W1.' + mlp.b1.', 0) + 0.10 * min(x * mlp.W1.' + mlp.b1.', 0);
+    if size(x, 2) ~= size(mlp.W1, 2)
+        error('GNN:FeatureDimensionMismatch', ...
+            'GNN layer expects %d features, but inference produced %d. Check that GNN_weights.mat and the inference code come from the same model version.', ...
+            size(mlp.W1, 2), size(x, 2));
+    end
+    z = x * mlp.W1.' + mlp.b1.';
+    y = max(z, 0) + 0.10 * min(z, 0);
     y = y * mlp.W2.' + mlp.b2.';
     if strcmpi(finalAct, 'softplus'), y = log1p(exp(-abs(y))) + max(y, 0); end
 end
